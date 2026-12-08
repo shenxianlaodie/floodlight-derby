@@ -39,8 +39,8 @@ export const FORMATION = [
 ];
 export const BLUE_NAMES = ['Vance', 'Odo', 'Kestrel', 'Miro', 'Hale', 'Dario', 'Fenwick'];
 
-export const PLAYER_R = 15;
-export const BALL_R = 9;
+export const PLAYER_R = 19;
+export const BALL_R = 12;
 export const SPEED = { walk: 215, sprint: 305, ai: 198, aiSprint: 272, gk: 240, dive: 520 };
-export const BALL = { friction: 300, passSpeed: 470, shotMin: 430, shotMax: 830, controlR: 26 };
+export const BALL = { friction: 300, passSpeed: 470, shotMin: 430, shotMax: 830, controlR: 31 };
 export const STAMINA = { max: 100, drain: 30, regen: 17, tiredAt: 22 };

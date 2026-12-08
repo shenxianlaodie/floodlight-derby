@@ -31,6 +31,7 @@ export function createState(rng) {
         x: home.x, y: home.y, vx: 0, vy: 0, homeX: home.x, homeY: home.y,
         faceX: team.dir, faceY: 0, stamina: STAMINA.max,
         tackleCd: 0, diveT: 0, diveDir: 0, celebrate: 0, runPhase: rng.range(0, 6),
+        form: 6.1 + (slot.num % 5) * 0.12, // match rating, moved by real events
       });
     });
   });
@@ -40,6 +41,11 @@ export function createState(rng) {
     score: [0, 0], clock: 0, phase: 'kickoff', phaseT: 0,
     banner: null, confetti: [], events: [], active: null, charge: null,
     scorer: null, paused: false, muted: false, kickoffTeam: 0,
+    // Live match stats, all counted from play: possession seconds, shots,
+    // passes, tackles, saves. Momentum -100 (all Harbor) .. +100 (all Ember).
+    stats: { possession: [0, 0], shots: [0, 0], onTarget: [0, 0], passes: [0, 0], tackles: [0, 0], saves: [0, 0] },
+    momentum: 0,
+    commentary: { text: 'Derby night under the floodlights!', team: -1, t: 0 },
   };
   resetForKickoff(state, 0);
   return state;
@@ -59,10 +65,21 @@ export function resetForKickoff(state, teamIdx) {
   state.ball.owner = taker; state.ball.lastTouch = teamIdx; state.ball.trail = [];
   state.phase = 'kickoff'; state.phaseT = 0; state.charge = null;
   showBanner(state, 'KICK OFF', `${TEAMS[0].name}  v  ${TEAMS[1].name}`, 1.4);
+  say(state, `${TEAMS[teamIdx].name} get us under way.`, teamIdx);
 }
 
 export function showBanner(state, text, sub, dur) {
   state.banner = { text, sub, t: 0, dur };
+}
+
+/** Commentary ticker line, always driven by a real match event. */
+export function say(state, text, team = -1) {
+  state.commentary = { text, team, t: 0 };
+}
+
+/** Momentum swings toward a team on chances, tackles, saves and goals. */
+function swingMomentum(state, teamIdx, amount) {
+  state.momentum = clamp(state.momentum + (teamIdx === 0 ? amount : -amount), -100, 100);
 }
 
 function burstConfetti(state, x, y, teamIdx) {
@@ -83,6 +100,10 @@ function onGoal(state, scoringTeam) {
   state.phase = 'goal'; state.phaseT = 0; state.charge = null;
   const scorer = state.scorer;
   showBanner(state, 'GOAL!', scorer ? `${scorer.name} scores for ${TEAMS[scoringTeam].name}` : TEAMS[scoringTeam].name, 2.6);
+  state.stats.onTarget[scoringTeam]++;
+  swingMomentum(state, scoringTeam, 42);
+  if (scorer) scorer.form = Math.min(9.9, scorer.form + 0.6);
+  say(state, `GOAL! ${scorer ? scorer.name : TEAMS[scoringTeam].name} buries it — ${TEAMS[0].short} ${state.score[0]}-${state.score[1]} ${TEAMS[1].short}!`, scoringTeam);
   burstConfetti(state, state.ball.x, state.ball.y, scoringTeam);
   for (const p of state.players) if (p.team === scoringTeam) p.celebrate = 2.6;
   state.events.push({ type: 'goal' });
@@ -103,6 +124,7 @@ function restartBall(state, teamIdx, x, y, label) {
   state.ball.owner = best; state.ball.lastTouch = teamIdx;
   state.ball.vx = 0; state.ball.vy = 0; state.ball.z = 0; state.ball.vz = 0;
   showBanner(state, label, TEAMS[teamIdx].name + ' ball', 1.1);
+  say(state, `${label.charAt(0) + label.slice(1).toLowerCase()} — ${TEAMS[teamIdx].name} ball.`, teamIdx);
   state.events.push({ type: 'whistle-short' });
 }
 
@@ -159,11 +181,15 @@ export function stepWorld(state, intents, dt) {
     state.phase = 'fulltime'; state.phaseT = 0;
     const [a, b] = state.score;
     showBanner(state, 'FULL TIME', a === b ? 'Honours even' : `${TEAMS[a > b ? 0 : 1].name} take the derby`, 99);
+    say(state, a === b ? 'Full time — honours even in the derby.' : `Full time — ${TEAMS[a > b ? 0 : 1].name} take the derby!`, a === b ? -1 : (a > b ? 0 : 1));
     state.events.push({ type: 'whistle-long' });
     return;
   }
 
   const ball = state.ball;
+  if (ball.owner) state.stats.possession[ball.owner.team] += dt;
+  state.momentum *= Math.max(0, 1 - dt * 0.045); // pressure fades if not renewed
+  state.commentary.t += dt;
   // Player movement + stamina.
   for (const p of state.players) {
     const it = intents.get(p) || {};
@@ -207,12 +233,17 @@ export function stepWorld(state, intents, dt) {
       if (p.team === ball.owner.team || p.role === 'GK' || p.tackleCd > 0) continue;
       const it = intents.get(p);
       if (!it || !it.tackle) continue;
-      if (dist(p, ball.owner) < 38) {
+      if (dist(p, ball.owner) < 47) {
         p.tackleCd = 0.9;
         const facing = ball.owner.faceX * (p.x - ball.owner.x) + ball.owner.faceY * (p.y - ball.owner.y);
         const chance = facing > 0 ? 0.72 : 0.45; // harder to nick it from behind
         if (state.rng.next() < chance) {
+          const beaten = ball.owner;
           ball.owner = p; ball.lastTouch = p.team; state.charge = null;
+          state.stats.tackles[p.team]++;
+          p.form = Math.min(9.9, p.form + 0.18);
+          swingMomentum(state, p.team, 11);
+          say(state, `${p.name} wins it back off ${beaten.name}!`, p.team);
           state.events.push({ type: 'tackle' });
           break;
         }
@@ -226,11 +257,17 @@ export function stepWorld(state, intents, dt) {
   if (ball.owner) {
     const owner = ball.owner;
     const it = intents.get(owner) || {};
-    ball.x = owner.x + owner.faceX * 24;
-    ball.y = owner.y + owner.faceY * 24;
+    ball.x = owner.x + owner.faceX * 31;
+    ball.y = owner.y + owner.faceY * 31;
     ball.z = 0; ball.vx = owner.vx; ball.vy = owner.vy;
     if (it.passTo) {
       const t = it.passTo;
+      state.stats.passes[owner.team]++;
+      owner.form = Math.min(9.9, owner.form + 0.04);
+      if (t.role === 'FWD' && (t.x - owner.x) * TEAMS[owner.team].dir > 90) {
+        swingMomentum(state, owner.team, 6);
+        say(state, `${owner.name} threads it through to ${t.name}!`, owner.team);
+      }
       const lead = 0.45;
       kickBall(state, owner, t.x + t.vx * lead, t.y + t.vy * lead, BALL.passSpeed, 0);
     } else if (it.shootPower !== undefined && it.shootPower !== null) {
@@ -241,6 +278,10 @@ export function stepWorld(state, intents, dt) {
         : CENTER.y + (state.rng.next() - 0.5) * GOAL.mouth * (0.55 + power * 0.75);
       const aimX = it.aimX !== null && it.aimX !== undefined ? it.aimX : goal.x;
       const speed = BALL.shotMin + (BALL.shotMax - BALL.shotMin) * power;
+      state.stats.shots[owner.team]++;
+      owner.form = Math.min(9.9, owner.form + 0.1);
+      swingMomentum(state, owner.team, 9 + power * 12);
+      say(state, power > 0.72 ? `${owner.name} lets fly from distance!` : `${owner.name} shoots!`, owner.team);
       kickBall(state, owner, aimX, aimY, speed, 90 + power * 260);
       state.charge = null;
     }
@@ -288,6 +329,8 @@ function stepBallFlight(state, dt, celebrating) {
         if (dot < 0) {
           ball.vx -= 1.7 * dot * nx; ball.vy -= 1.7 * dot * ny;
           ball.x = g.x + nx * (BALL_R + 5); ball.y = py + ny * (BALL_R + 5);
+          say(state, 'Off the post! So close!', ball.lastTouch);
+          swingMomentum(state, ball.lastTouch, 8);
           state.events.push({ type: 'post' });
         }
       }
@@ -343,6 +386,11 @@ function stepBallFlight(state, dt, celebrating) {
             ball.vy = (ball.y < p.y ? -1 : 1) * state.rng.range(180, 300);
             ball.looseT = 0; ball.lastTouch = p.team;
             p.diveT = 0.5; p.diveDir = ball.y < p.y ? -1 : 1;
+            state.stats.saves[p.team]++;
+            state.stats.onTarget[ball.lastTouch]++;
+            p.form = Math.min(9.9, p.form + 0.35);
+            swingMomentum(state, p.team, 16);
+            say(state, `SAVED! ${p.name} tips it round the post!`, p.team);
             showBanner(state, 'SAVED!', `${p.name} tips it away`, 1.2);
             state.events.push({ type: 'save' });
             return;
